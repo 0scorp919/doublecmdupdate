@@ -1,0 +1,18 @@
+# Double Commander Manager — Git ignore rules
+# UA: Файли що НЕ публікуються в Git
+
+# Секрети та конфігурація середовища
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Логи
+*.log
+
+# Резервні копії
+*.7z
+*.bak
+*.zip
