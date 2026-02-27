@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-Double Commander Portable Manager (v1.4)
+Double Commander Portable Manager (v1.5)
 Author: Oleksii Rovnianskyi / Autonomous Capsule
 
 CHANGELOG:
+    v1.5 — cleanup_old_backups(): замінено нестандартну логіку на ISO-week алгоритм
+           7+4 тижні (стандарт капсули). Версія оновлена до 1.5.
     v1.4 — Підготовка до публікації на GitHub:
            - CAPSULE_ROOT auto-detect від SCRIPT_DIR (замінено хардкод USER_ROOT)
            - __version__ = "1.4" + get_manager_hash() (SHA256 self-check)
@@ -36,7 +38,7 @@ import msvcrt
 import ctypes
 import json
 
-__version__ = "1.4"
+__version__ = "1.5"
 
 # --- КОНФІГУРАЦІЯ (портативна: auto-detect від SCRIPT_DIR) ---
 SCRIPT_DIR   = os.path.dirname(os.path.abspath(__file__))
@@ -604,58 +606,62 @@ def cleanup_old_logs(days: int = 7, max_size_mb: float = 50.0) -> None:
 
 
 def cleanup_old_backups() -> None:
-    """Rotation: keep 7 daily + 4 weekly backups. UA: Ротація: 7 щоденних + 4 тижневих."""
-    log("🧹 Ротація резервних копій...", Colors.CYAN)
+    """Rotate backups: 7 daily + 4 weekly (ISO-week), delete older than 28 days.
+    UA: Ротація резервних копій (7 щоденних + 4 тижневих ISO-week).
+        - Останні 7 днів: зберігається найкращий (останній) бекап за кожен день.
+        - Дні 8-28: зберігається найкращий бекап за кожен ISO-тиждень.
+        - Старше 28 днів: видаляється повністю. Сьогодні — ніколи не видаляється.
+    """
+    log("🧹 Ротація резервних копій (7 щоденних + 4 тижневих)...", Colors.CYAN)
     files = sorted(glob.glob(os.path.join(BACKUP_DIR, "dc_settings_*.7z")))
     today = datetime.date.today()
-    by_date: dict[datetime.date, list[str]] = {}
+
+    # Крок 1: найкращий (останній) за кожен день
+    backups_by_date: dict[datetime.date, str] = {}
     for f in files:
         m = re.search(r"(\d{4}-\d{2}-\d{2})", os.path.basename(f))
         if m:
             d = datetime.datetime.strptime(m.group(1), "%Y-%m-%d").date()
-            by_date.setdefault(d, []).append(f)
-
-    # Keep last 7 daily dates
-    sorted_dates = sorted(by_date.keys(), reverse=True)
-    daily_keep = set(sorted_dates[:7])
-    # Keep 1 per week for last 4 weeks (oldest file of that week)
-    weekly_keep: set[str] = set()
-    for d in sorted_dates:
-        if (today - d).days <= 28:
-            week_key = d.isocalendar()[:2]
-            # keep first encountered (newest) per week
-            for f in by_date[d]:
-                weekly_keep.add(f)
-            break  # simplified: keep one per week group handled below
+            if d not in backups_by_date or f > backups_by_date[d]:
+                backups_by_date[d] = f
 
     deleted = 0
-    for d, flist in by_date.items():
-        if d in daily_keep:
-            # keep only the latest file for that day
-            for f in flist[:-1]:
-                try:
-                    os.remove(f); deleted += 1
-                    log(f"   🗑️ {os.path.basename(f)}", Colors.YELLOW)
-                except Exception:
-                    pass
-        else:
-            # outside 7-day window — keep only if within 4-week window (1 per week)
-            week_num = d.isocalendar()[1]
-            today_week = today.isocalendar()[1]
-            if abs(today_week - week_num) < 4 and (today - d).days <= 28:
-                for f in flist[:-1]:
-                    try:
-                        os.remove(f); deleted += 1
-                        log(f"   🗑️ {os.path.basename(f)}", Colors.YELLOW)
-                    except Exception:
-                        pass
-            else:
-                for f in flist:
-                    try:
-                        os.remove(f); deleted += 1
-                        log(f"   🗑️ {os.path.basename(f)}", Colors.YELLOW)
-                    except Exception:
-                        pass
+    kept_best = set(backups_by_date.values())
+    for f in set(files) - kept_best:
+        try:
+            os.remove(f); deleted += 1
+            log(f"   🗑️ {os.path.basename(f)}", Colors.YELLOW)
+        except Exception:
+            pass
+
+    daily_cutoff  = today - datetime.timedelta(days=7)
+    weekly_cutoff = today - datetime.timedelta(days=28)
+
+    # Крок 2: ISO-week best для зони 8-28 днів
+    week_best: dict[tuple[int, int], tuple[datetime.date, str]] = {}
+    for date_obj, fpath in backups_by_date.items():
+        if weekly_cutoff <= date_obj < daily_cutoff:
+            iso_year, iso_week, _ = date_obj.isocalendar()
+            key = (iso_year, iso_week)
+            if key not in week_best or date_obj > week_best[key][0]:
+                week_best[key] = (date_obj, fpath)
+
+    weekly_keep: set[str] = {fpath for _, (_, fpath) in week_best.items()}
+
+    # Крок 3: видаляємо все поза зонами
+    for date_obj, fpath in backups_by_date.items():
+        if date_obj == today:
+            continue
+        if date_obj >= daily_cutoff:
+            continue
+        if fpath in weekly_keep:
+            continue
+        try:
+            os.remove(fpath); deleted += 1
+            log(f"   🗑️ {os.path.basename(fpath)}", Colors.YELLOW)
+        except Exception:
+            pass
+
     if deleted:
         log(f"✅ Видалено застарілих резервних копій: {deleted}", Colors.GREEN)
     else:
